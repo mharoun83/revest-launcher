@@ -72,25 +72,42 @@
     document.getElementById("fallback").style.display = "block";
   }
 
+  let debug = [];
+  async function tryVariable(args) {
+    try {
+      const val = await zoomSdk.getEngagementVariableValue(args);
+      debug.push(JSON.stringify(args) + " => " + JSON.stringify(val));
+      const phone = findPhone(val) || (val && (val.variableValue || val.value));
+      return !!(phone && openCustomer(phone));
+    } catch (e) { debug.push(JSON.stringify(args) + " => error " + (e && e.message)); return false; }
+  }
+
   async function fromVariables() {
-    // Phone variable(s) chosen for this app under Contact Center > Integrations > Visual apps
+    // The "from" variable (caller number) shared with this app under
+    // Contact Center > Integrations > Visual apps > Revest > Variables
     try {
       const list = await zoomSdk.getAppVariableList();
-      const vars = (list && (list.variables || list.variableList || list)) || [];
+      debug.push("variables: " + JSON.stringify(list));
+      const vars = (list && (list.variables || list.variableList || list.appVariableList || list)) || [];
       for (const v of [].concat(vars)) {
-        const name = v.variableName || v.name || v;
-        if (!/phone|number|mobile|ani|caller|consumer/i.test(JSON.stringify(v))) continue;
-        const val = await zoomSdk.getEngagementVariableValue({ variableName: name });
-        const phone = findPhone(val) || (val && (val.variableValue || val.value));
-        if (phone && openCustomer(phone)) return true;
+        if (typeof v === "object" && v) {
+          if (await tryVariable(v)) return true;                        // pass the variable as given
+          const name = v.variableName || v.name || v.key;
+          if (name && await tryVariable({ variableName: name })) return true;
+          if (v.variableId && await tryVariable({ variableId: v.variableId })) return true;
+        } else if (v && await tryVariable({ variableName: String(v) })) return true;
       }
-    } catch (e) { /* not available, try next method */ }
+    } catch (e) { debug.push("getAppVariableList error " + (e && e.message)); }
+    for (const n of ["Engagement.from", "from", "global_system.Engagement.from"]) {
+      if (await tryVariable({ variableName: n })) return true;
+    }
     return false;
   }
 
   async function fromContext() {
     try {
       const ctx = await zoomSdk.getEngagementContext();
+      debug.push("context: " + JSON.stringify(ctx));
       const phone = findPhone(ctx);
       if (phone && openCustomer(phone)) return true;
     } catch (e) { /* no active engagement */ }
@@ -119,7 +136,11 @@
     if (await fromContext()) return;
     if (await fromVariables()) return;
     showFallback("No caller number found for this call.");
-    setTimeout(() => window.location.replace(REVEST_HOME), 2500);
+    // Show what Zoom returned, to help fix setup (only visible to the agent)
+    const pre = document.createElement("pre");
+    pre.style.cssText = "text-align:left;font-size:11px;max-width:90vw;white-space:pre-wrap;color:#888;margin-top:16px";
+    pre.textContent = debug.join("\n");
+    document.querySelector(".box").appendChild(pre);
   })();
 </script>
 </body>
