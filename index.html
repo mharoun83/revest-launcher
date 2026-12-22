@@ -73,7 +73,9 @@
   }
 
   let debug = [];
+  let engagementId = null;
   async function tryVariable(args) {
+    args = Object.assign({ engagementId: engagementId }, args);
     try {
       const val = await zoomSdk.getEngagementVariableValue(args);
       debug.push(JSON.stringify(args) + " => " + JSON.stringify(val));
@@ -91,14 +93,14 @@
       const vars = (list && (list.variables || list.variableList || list.appVariableList || list)) || [];
       for (const v of [].concat(vars)) {
         if (typeof v === "object" && v) {
-          if (await tryVariable(v)) return true;                        // pass the variable as given
           const name = v.variableName || v.name || v.key;
+          const id = v.variableId || v.id;
           if (name && await tryVariable({ variableName: name })) return true;
-          if (v.variableId && await tryVariable({ variableId: v.variableId })) return true;
+          if (id && await tryVariable({ variableId: id })) return true;
         } else if (v && await tryVariable({ variableName: String(v) })) return true;
       }
     } catch (e) { debug.push("getAppVariableList error " + (e && e.message)); }
-    for (const n of ["Engagement.from", "from", "global_system.Engagement.from"]) {
+    for (const n of ["from", "Engagement.from", "global_system.Engagement.from"]) {
       if (await tryVariable({ variableName: n })) return true;
     }
     return false;
@@ -108,7 +110,9 @@
     try {
       const ctx = await zoomSdk.getEngagementContext();
       debug.push("context: " + JSON.stringify(ctx));
-      const phone = findPhone(ctx);
+      const ec = (ctx && (ctx.engagementContext || ctx)) || {};
+      if (ec.engagementId) engagementId = ec.engagementId;
+      const phone = findPhone(ec);
       if (phone && openCustomer(phone)) return true;
     } catch (e) { /* no active engagement */ }
     return false;
