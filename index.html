@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Revest</title>
+<script src="https://appssdk.zoom.us/sdk.js"></script>
+<style>
+  body { margin: 0; font-family: "Segoe UI", Arial, sans-serif; display: flex; align-items: center;
+         justify-content: center; height: 100vh; color: #555; background: #fff; }
+  .box { text-align: center; }
+  a { color: #0b5cff; }
+</style>
+</head>
+<body>
+<div class="box">
+  <div id="msg">Opening customer in Revest…</div>
+  <div id="fallback" style="display:none;margin-top:12px">
+    <a id="home" href="https://revest.jazeerapaints.com/customer/customer-list/">Open Revest customer list</a>
+  </div>
+</div>
+
+<script>
+  // ---- Settings -------------------------------------------------------------
+  const REVEST_CUSTOMER = "https://revest.jazeerapaints.com/customer-360/";
+  const REVEST_HOME     = "https://revest.jazeerapaints.com/customer/customer-list/";
+  const COUNTRY_CODE    = "966";
+  // ---------------------------------------------------------------------------
+
+  const msg = document.getElementById("msg");
+
+  // Turn any Saudi number format (+966569767973, 966569767973, 00966..., 0569767973, 569767973)
+  // into the local format Revest accepts: 0569767973
+  function toLocal(raw) {
+    let d = String(raw || "").replace(/\D/g, "");
+    if (d.startsWith("00")) d = d.slice(2);
+    if (d.startsWith(COUNTRY_CODE)) d = d.slice(COUNTRY_CODE.length);
+    if (d.startsWith("0")) d = d.slice(1);
+    return d.length >= 8 ? "0" + d : null;
+  }
+
+  // Look through any object for something that looks like a phone number
+  function findPhone(obj, depth = 0) {
+    if (!obj || depth > 5) return null;
+    if (typeof obj === "string") return /^\+?\d[\d\s\-()]{7,}$/.test(obj) ? obj : null;
+    if (typeof obj !== "object") return null;
+    // Prefer keys that clearly hold the customer's number
+    const keys = Object.keys(obj).sort((a, b) =>
+      (/consumer|caller|customer|ani|phone|number/i.test(b) ? 1 : 0) -
+      (/consumer|caller|customer|ani|phone|number/i.test(a) ? 1 : 0));
+    for (const k of keys) {
+      if (/flow|queue|contactcenter|dnis|agent|callee/i.test(k)) continue; // skip our own numbers
+      const hit = findPhone(obj[k], depth + 1);
+      if (hit) return hit;
+    }
+    return null;
+  }
+
+  let lastNumber = null;
+  function openCustomer(raw) {
+    const local = toLocal(raw);
+    if (!local || local === lastNumber) return !!local;
+    lastNumber = local;
+    msg.textContent = "Opening customer " + local + "…";
+    window.location.replace(REVEST_CUSTOMER + "?countryCode=" + COUNTRY_CODE +
+                            "&mobileNumber=" + encodeURIComponent(local));
+    return true;
+  }
+
+  function showFallback(text) {
+    msg.textContent = text;
+    document.getElementById("fallback").style.display = "block";
+  }
+
+  async function fromVariables() {
+    // Phone variable(s) chosen for this app under Contact Center > Integrations > Visual apps
+    try {
+      const list = await zoomSdk.getAppVariableList();
+      const vars = (list && (list.variables || list.variableList || list)) || [];
+      for (const v of [].concat(vars)) {
+        const name = v.variableName || v.name || v;
+        if (!/phone|number|mobile|ani|caller|consumer/i.test(JSON.stringify(v))) continue;
+        const val = await zoomSdk.getEngagementVariableValue({ variableName: name });
+        const phone = findPhone(val) || (val && (val.variableValue || val.value));
+        if (phone && openCustomer(phone)) return true;
+      }
+    } catch (e) { /* not available, try next method */ }
+    return false;
+  }
+
+  async function fromContext() {
+    try {
+      const ctx = await zoomSdk.getEngagementContext();
+      const phone = findPhone(ctx);
+      if (phone && openCustomer(phone)) return true;
+    } catch (e) { /* no active engagement */ }
+    return false;
+  }
+
+  (async () => {
+    if (typeof zoomSdk === "undefined") { window.location.replace(REVEST_HOME); return; }
+    try {
+      await zoomSdk.config({
+        capabilities: [
+          "getRunningContext", "getEngagementContext", "onEngagementContextChange",
+          "getEngagementStatus", "onEngagementStatusChange",
+          "getAppVariableList", "getEngagementVariableValue", "onEngagementVariableValueChange"
+        ]
+      });
+    } catch (e) { window.location.replace(REVEST_HOME); return; }
+
+    zoomSdk.onEngagementContextChange && zoomSdk.onEngagementContextChange(async () => {
+      await fromContext() || await fromVariables();
+    });
+    zoomSdk.onEngagementVariableValueChange && zoomSdk.onEngagementVariableValueChange(async () => {
+      await fromVariables();
+    });
+
+    if (await fromContext()) return;
+    if (await fromVariables()) return;
+    showFallback("No caller number found for this call.");
+    setTimeout(() => window.location.replace(REVEST_HOME), 2500);
+  })();
+</script>
+</body>
+</html>
