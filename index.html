@@ -65,14 +65,22 @@
     return null;
   }
 
-  function show(url) { if (frame.src !== url) frame.src = url; }
-  function openHome(text) { status.textContent = text || "Revest"; show(REVEST_HOME); }
-  function openCustomer(raw) {
+  // Automatic lookups only reload when the page should change; button clicks always reload
+  // (Revest may have moved to another page inside the frame, e.g. after signing in).
+  let lastShown = null;
+  function show(url, force) {
+    if (!force && url === lastShown) return;
+    lastShown = url;
+    frame.src = "about:blank";
+    setTimeout(() => { frame.src = url; }, 50);
+  }
+  function openHome(text, force) { status.textContent = text || "Revest"; show(REVEST_HOME, force); }
+  function openCustomer(raw, force) {
     const local = toLocal(raw);
     if (!local) return false;
     currentNumber = local;
     status.textContent = "Customer " + local;
-    show(REVEST_CUSTOMER + "?countryCode=" + COUNTRY_CODE + "&mobileNumber=" + encodeURIComponent(local));
+    show(REVEST_CUSTOMER + "?countryCode=" + COUNTRY_CODE + "&mobileNumber=" + encodeURIComponent(local), force);
     return true;
   }
 
@@ -111,8 +119,12 @@
     openHome("No caller number found");
   }
 
-  document.getElementById("btnCustomer").onclick = () => currentNumber ? openCustomer(currentNumber) : lookup();
-  document.getElementById("btnHome").onclick = () => openHome("Customer list");
+  document.getElementById("btnCustomer").onclick = async () => {
+    if (currentNumber) { openCustomer(currentNumber, true); return; }
+    await lookup();
+    if (currentNumber) openCustomer(currentNumber, true);
+  };
+  document.getElementById("btnHome").onclick = () => openHome("Customer list", true);
   document.getElementById("btnDebug").onclick = () =>
     dbgBox.style.display = dbgBox.style.display === "block" ? "none" : "block";
 
