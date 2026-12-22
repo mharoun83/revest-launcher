@@ -6,19 +6,27 @@
 <title>Revest</title>
 <script src="https://appssdk.zoom.us/sdk.js"></script>
 <style>
-  body { margin: 0; font-family: "Segoe UI", Arial, sans-serif; display: flex; align-items: center;
-         justify-content: center; height: 100vh; color: #555; background: #fff; }
-  .box { text-align: center; }
-  a { color: #0b5cff; }
+  html, body { margin: 0; height: 100%; font-family: "Segoe UI", Arial, sans-serif; }
+  body { display: flex; flex-direction: column; }
+  #bar { display: flex; align-items: center; gap: 10px; padding: 6px 10px; font-size: 13px;
+         color: #444; border-bottom: 1px solid #e5e7eb; background: #fafafa; }
+  #bar button { font: inherit; border: 1px solid #d0d5dd; background: #fff; border-radius: 6px;
+                padding: 3px 10px; cursor: pointer; }
+  #status { flex: 1; }
+  #frame { flex: 1; width: 100%; border: 0; }
+  #debug { display: none; white-space: pre-wrap; font-size: 11px; color: #888; padding: 8px 10px;
+           max-height: 30vh; overflow: auto; border-top: 1px solid #eee; }
 </style>
 </head>
 <body>
-<div class="box">
-  <div id="msg">Opening customer in Revest…</div>
-  <div id="fallback" style="display:none;margin-top:12px">
-    <a id="home" href="https://revest.jazeerapaints.com/customer/customer-list/">Open Revest customer list</a>
-  </div>
+<div id="bar">
+  <span id="status">Loading…</span>
+  <button id="btnCustomer" title="Open the caller's customer page again">Customer</button>
+  <button id="btnHome" title="Open the Revest customer list">Customer list</button>
+  <button id="btnDebug" title="Show technical details">ⓘ</button>
 </div>
+<iframe id="frame" allow="clipboard-read; clipboard-write"></iframe>
+<div id="debug"></div>
 
 <script>
   // ---- Settings -------------------------------------------------------------
@@ -27,10 +35,16 @@
   const COUNTRY_CODE    = "966";
   // ---------------------------------------------------------------------------
 
-  const msg = document.getElementById("msg");
+  const frame  = document.getElementById("frame");
+  const status = document.getElementById("status");
+  const dbgBox = document.getElementById("debug");
+  let debug = [];
+  let engagementId = null;
+  let currentNumber = null;
 
-  // Turn any Saudi number format (+966569767973, 966569767973, 00966..., 0569767973, 569767973)
-  // into the local format Revest accepts: 0569767973
+  function log(s) { debug.push(s); if (debug.length > 60) debug.shift(); dbgBox.textContent = debug.join("\n"); }
+
+  // +966569767973 / 966569767973 / 00966... / 569767973  ->  0569767973
   function toLocal(raw) {
     let d = String(raw || "").replace(/\D/g, "");
     if (d.startsWith("00")) d = d.slice(2);
@@ -39,84 +53,68 @@
     return d.length >= 8 ? "0" + d : null;
   }
 
-  // Look through any object for something that looks like a phone number
   function findPhone(obj, depth = 0) {
     if (!obj || depth > 5) return null;
     if (typeof obj === "string") return /^\+?\d[\d\s\-()]{7,}$/.test(obj) ? obj : null;
     if (typeof obj !== "object") return null;
-    // Prefer keys that clearly hold the customer's number
-    const keys = Object.keys(obj).sort((a, b) =>
-      (/consumer|caller|customer|ani|phone|number/i.test(b) ? 1 : 0) -
-      (/consumer|caller|customer|ani|phone|number/i.test(a) ? 1 : 0));
-    for (const k of keys) {
-      if (/flow|queue|contactcenter|dnis|agent|callee/i.test(k)) continue; // skip our own numbers
+    for (const k of Object.keys(obj)) {
+      if (/flow|queue|contactcenter|dnis|agent|callee|time|id$/i.test(k) && !/externalid/i.test(k)) continue;
       const hit = findPhone(obj[k], depth + 1);
       if (hit) return hit;
     }
     return null;
   }
 
-  let lastNumber = null;
+  function show(url) { if (frame.src !== url) frame.src = url; }
+  function openHome(text) { status.textContent = text || "Revest"; show(REVEST_HOME); }
   function openCustomer(raw) {
     const local = toLocal(raw);
-    if (!local || local === lastNumber) return !!local;
-    lastNumber = local;
-    msg.textContent = "Opening customer " + local + "…";
-    window.location.replace(REVEST_CUSTOMER + "?countryCode=" + COUNTRY_CODE +
-                            "&mobileNumber=" + encodeURIComponent(local));
+    if (!local) return false;
+    currentNumber = local;
+    status.textContent = "Customer " + local;
+    show(REVEST_CUSTOMER + "?countryCode=" + COUNTRY_CODE + "&mobileNumber=" + encodeURIComponent(local));
     return true;
   }
 
-  function showFallback(text) {
-    msg.textContent = text;
-    document.getElementById("fallback").style.display = "block";
-  }
-
-  let debug = [];
-  let engagementId = null;
-  async function tryVariable(args) {
-    args = Object.assign({ engagementId: engagementId }, args);
+  async function getVar(args) {
+    args = Object.assign({ engagementId }, args);
     try {
       const val = await zoomSdk.getEngagementVariableValue(args);
-      debug.push(JSON.stringify(args) + " => " + JSON.stringify(val));
-      const phone = findPhone(val) || (val && (val.variableValue || val.value));
-      return !!(phone && openCustomer(phone));
-    } catch (e) { debug.push(JSON.stringify(args) + " => error " + (e && e.message)); return false; }
+      log(JSON.stringify(args) + " => " + JSON.stringify(val));
+      const list = (val && val.variables) || [];
+      for (const v of list) { if (v && v.value) return v.value; }
+      return findPhone(val);
+    } catch (e) { log(JSON.stringify(args) + " => error " + (e && e.message)); return null; }
   }
 
-  async function fromVariables() {
-    // The "from" variable (caller number) shared with this app under
-    // Contact Center > Integrations > Visual apps > Revest > Variables
-    try {
-      const list = await zoomSdk.getAppVariableList();
-      debug.push("variables: " + JSON.stringify(list));
-      const vars = (list && (list.variables || list.variableList || list.appVariableList || list)) || [];
-      for (const v of [].concat(vars)) {
-        if (typeof v === "object" && v) {
-          const name = v.variableName || v.name || v.key;
-          const id = v.variableId || v.id;
-          if (name && await tryVariable({ variableName: name })) return true;
-          if (id && await tryVariable({ variableId: id })) return true;
-        } else if (v && await tryVariable({ variableName: String(v) })) return true;
-      }
-    } catch (e) { debug.push("getAppVariableList error " + (e && e.message)); }
-    for (const n of ["from", "Engagement.from", "global_system.Engagement.from"]) {
-      if (await tryVariable({ variableName: n })) return true;
-    }
-    return false;
-  }
-
-  async function fromContext() {
+  async function lookup() {
+    // 1) the call's details (also gives us the engagementId)
     try {
       const ctx = await zoomSdk.getEngagementContext();
-      debug.push("context: " + JSON.stringify(ctx));
+      log("context: " + JSON.stringify(ctx));
       const ec = (ctx && (ctx.engagementContext || ctx)) || {};
-      if (ec.engagementId) engagementId = ec.engagementId;
-      const phone = findPhone(ec);
-      if (phone && openCustomer(phone)) return true;
-    } catch (e) { /* no active engagement */ }
-    return false;
+      if (!ec.engagementId) { openHome("No active call"); return; }
+      engagementId = ec.engagementId;
+    } catch (e) { log("context error " + (e && e.message)); openHome("No active call"); return; }
+
+    // 2) variables shared with this app (Consumer.externalId = ANI, set in the call flow)
+    try {
+      const list = await zoomSdk.getAppVariableList();
+      log("variables: " + JSON.stringify(list));
+      for (const v of ((list && list.variables) || [])) {
+        const value = (v.name && await getVar({ variableName: v.name })) ||
+                      (v.id && await getVar({ variableId: v.id }));
+        if (value && openCustomer(value)) return;
+      }
+    } catch (e) { log("variable list error " + (e && e.message)); }
+
+    openHome("No caller number found");
   }
+
+  document.getElementById("btnCustomer").onclick = () => currentNumber ? openCustomer(currentNumber) : lookup();
+  document.getElementById("btnHome").onclick = () => openHome("Customer list");
+  document.getElementById("btnDebug").onclick = () =>
+    dbgBox.style.display = dbgBox.style.display === "block" ? "none" : "block";
 
   (async () => {
     if (typeof zoomSdk === "undefined") { window.location.replace(REVEST_HOME); return; }
@@ -130,21 +128,12 @@
       });
     } catch (e) { window.location.replace(REVEST_HOME); return; }
 
-    zoomSdk.onEngagementContextChange && zoomSdk.onEngagementContextChange(async () => {
-      await fromContext() || await fromVariables();
-    });
-    zoomSdk.onEngagementVariableValueChange && zoomSdk.onEngagementVariableValueChange(async () => {
-      await fromVariables();
-    });
+    // New call, or agent switches between calls -> look up that call's customer
+    zoomSdk.onEngagementContextChange(() => lookup());
+    zoomSdk.onEngagementStatusChange && zoomSdk.onEngagementStatusChange(() => lookup());
+    zoomSdk.onEngagementVariableValueChange && zoomSdk.onEngagementVariableValueChange(() => lookup());
 
-    if (await fromContext()) return;
-    if (await fromVariables()) return;
-    showFallback("No caller number found for this call.");
-    // Show what Zoom returned, to help fix setup (only visible to the agent)
-    const pre = document.createElement("pre");
-    pre.style.cssText = "text-align:left;font-size:11px;max-width:90vw;white-space:pre-wrap;color:#888;margin-top:16px";
-    pre.textContent = debug.join("\n");
-    document.querySelector(".box").appendChild(pre);
+    lookup();
   })();
 </script>
 </body>
